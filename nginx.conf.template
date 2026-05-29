@@ -1,0 +1,42 @@
+# Rendered at container start from /etc/nginx/templates/default.conf.template via
+# the nginx:alpine default entrypoint script /docker-entrypoint.d/20-envsubst-on-templates.sh.
+# Backend hosts come from BACKEND_HOST and BACKEND_MGMT_HOST env vars.
+
+server {
+    listen 80;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # SPA fallback
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    # API proxy -> backend REST port
+    location /api/ {
+        proxy_pass http://${BACKEND_HOST}/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # Spring Boot management endpoints
+    location /actuator/ {
+        proxy_pass http://${BACKEND_MGMT_HOST}/actuator/;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # Long-lived asset caching for hashed bundles
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+}

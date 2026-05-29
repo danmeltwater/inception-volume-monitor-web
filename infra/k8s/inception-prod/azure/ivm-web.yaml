@@ -1,0 +1,175 @@
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "100"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "100"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "100"
+    nginx.ingress.kubernetes.io/whitelist-source-range: "172.18.0.0/15, 10.103.0.0/16, 10.7.0.0/17, 10.199.0.0/16" # AWS VPN, K8S FKS, K8S HYDROGEN, Azure Shared PROD
+  name: ivm-web-ingress-internal
+  namespace: inception-prod
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: ivm.k8s-cobalt.internal.azure.meltwater.io
+      http:
+        paths:
+          - backend:
+              service:
+                name: ivm-web
+                port:
+                  number: 80
+            path: /
+            pathType: Prefix
+  tls:
+    - hosts:
+        - ivm.k8s-cobalt.internal.azure.meltwater.io
+      secretName: ivm-web-internal-tls
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ivm-web
+  namespace: inception-prod
+spec:
+  type: ClusterIP
+  selector:
+    app: ivm-web
+  ports:
+    - port: 80
+      targetPort: 80
+      protocol: TCP
+      name: http
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ivm-web
+  namespace: inception-prod
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: ivm-web
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ivm-web
+  namespace: inception-prod
+  labels:
+    app.kubernetes.io/name: ivm-web
+spec:
+  minReadySeconds: 10
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  replicas: 2
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app: ivm-web
+  template:
+    metadata:
+      labels:
+        app: ivm-web
+      annotations:
+        harvest: 'prod'
+        logging.meltwater.io/system: 'inception'
+        logging.meltwater.io/service: 'ivm_web'
+        logging.meltwater.io/type: 'nested_json'
+    spec:
+      securityContext:
+        runAsUser: 10100
+        runAsGroup: 10100
+        fsGroup: 10100
+        supplementalGroups: [10100]
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 10
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - ivm-web
+                topologyKey: kubernetes.io/hostname
+      volumes:
+        # nginx needs to write its rendered template + pid + caches; root FS is read-only.
+        - name: nginx-conf
+          emptyDir: {}
+        - name: nginx-cache
+          emptyDir: {}
+        - name: nginx-run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+      imagePullSecrets:
+        - name: ghcr-login-secret
+      containers:
+        - name: ivm-web
+          image: ghcr.io/meltwater/inception-volume-monitor-web
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 80
+              name: http
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "0.05"
+            limits:
+              memory: "128Mi"
+              cpu: "0.2"
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 10100
+            runAsGroup: 10100
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          startupProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 2
+            failureThreshold: 30
+            successThreshold: 1
+            periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 80
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            periodSeconds: 10
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d
+            - name: nginx-cache
+              mountPath: /var/cache/nginx
+            - name: nginx-run
+              mountPath: /var/run
+            - name: tmp
+              mountPath: /tmp
+          env:
+            - name: BACKEND_HOST
+              value: "inception-volume-monitor.inception-prod.svc.cluster.local:80"
+            - name: BACKEND_MGMT_HOST
+              value: "inception-volume-monitor.inception-prod.svc.cluster.local:8082"
